@@ -6,7 +6,15 @@ from typing import Any
 
 from ..http import Http
 from ..identifiers import Identifier
-from ..models import LitSearchError, Paper, clean_text, normalise_doi, parse_year
+from ..models import (
+    LitSearchError,
+    Paper,
+    clean_text,
+    expand_pages,
+    normalise_doi,
+    normalise_pmcid,
+    parse_year,
+)
 from ..xmlsafe import parse_xml, strip_ns, text_of
 
 BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
@@ -19,8 +27,8 @@ def summary_to_paper(item: dict[str, Any]) -> Paper:
     for entry in item.get("articleids", []):
         if entry.get("idtype") == "doi":
             doi = normalise_doi(entry.get("value"))
-        elif entry.get("idtype") == "pmc":
-            ids["pmcid"] = str(entry.get("value"))
+        elif entry.get("idtype") == "pmc" and normalise_pmcid(entry.get("value")):
+            ids["pmcid"] = str(normalise_pmcid(entry.get("value")))
     pmid = ids["pmid"]
     return Paper(
         title=clean_text(item.get("title")) or "(untitled)",
@@ -30,6 +38,9 @@ def summary_to_paper(item: dict[str, Any]) -> Paper:
         doi=doi,
         url=f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/" if pmid else None,
         type=(item.get("pubtype") or [None])[0],
+        volume=item.get("volume") or None,
+        issue=item.get("issue") or None,
+        pages=expand_pages(item.get("pages")),
         ids=ids,
         sources=[NAME],
     )

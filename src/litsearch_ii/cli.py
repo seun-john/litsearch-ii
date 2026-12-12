@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import os
 import sys
 from typing import Any
 
@@ -35,7 +36,7 @@ def _parser() -> argparse.ArgumentParser:
     search.add_argument("--from", dest="year_from", type=int)
     search.add_argument("--to", dest="year_to", type=int)
     search.add_argument("--open-access", action="store_true")
-    search.add_argument("--country", help="two-letter code, e.g. NG (OpenAlex only)")
+    search.add_argument("--country", help="two-letter code, e.g. NG")
 
     details = sub.add_parser("details", help="show one paper (DOI, PMID, PMCID, arXiv id)")
     details.add_argument("identifier")
@@ -76,6 +77,27 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
         await http.aclose()
 
 
+def _serve_http(host: str, port: int) -> int:
+    from .auth import RequireSharedSecret, check_http_config
+
+    secret = os.environ.get("MCP_SHARED_SECRET", "").strip()
+    problem = check_http_config(host, secret)
+    if problem:
+        print(f"Error: {problem}", file=sys.stderr)
+        return 2
+    import uvicorn
+
+    from .server import create_server
+
+    app: Any = create_server().streamable_http_app(host=host)
+    if secret:
+        app = RequireSharedSecret(app, secret)
+    note = "shared secret required" if secret else "this computer only, no secret"
+    print(f"LitSearch II on http://{host}:{port}/mcp (read-only, {note})", file=sys.stderr)
+    uvicorn.run(app, host=host, port=port, log_level="warning")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
@@ -84,19 +106,13 @@ def main(argv: list[str] | None = None) -> int:
                 reconfigure(encoding="utf-8", errors="replace")
     args = _parser().parse_args(argv)
     if args.command in (None, "serve"):
-        from .server import create_server
-
-        server = create_server()
         transport = getattr(args, "transport", "stdio")
         if transport == "stdio":
-            server.run("stdio")
-        else:
-            print(
-                f"LitSearch II on http://{args.host}:{args.port}/mcp (read-only, no keys)",
-                file=sys.stderr,
-            )
-            server.run("streamable-http", host=args.host, port=args.port)
-        return 0
+            from .server import create_server
+
+            create_server().run("stdio")
+            return 0
+        return _serve_http(args.host, args.port)
     try:
         result = asyncio.run(_run(args))
     except LitSearchError as exc:

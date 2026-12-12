@@ -253,7 +253,11 @@ def test_title_only_mismatch_with_a_different_first_author_states_the_doubt(full
 
 
 def test_title_only_mismatch_with_a_small_year_slip_carries_no_doubt(full: Mock) -> None:
-    result = run(service.verify_citation(full.http(), title="Sleep and exercise", year=2019))
+    # One year apart (online-first versus print) is accepted with a note, not a mismatch.
+    slip = run(service.verify_citation(full.http(), title="Sleep and exercise", year=2019))
+    assert slip["status"] == "VERIFIED"
+    assert any("one year apart" in n for n in slip["accepted_equivalences"])
+    result = run(service.verify_citation(full.http(), title="Sleep and exercise", year=2018))
     assert result["status"] == "METADATA_MISMATCH"
     assert set(result["differences"]) == {"year"}
     assert "identity_doubts" not in result

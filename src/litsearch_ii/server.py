@@ -71,8 +71,9 @@ def create_server(http: Http | None = None) -> MCPServer:
 
         Results are de-duplicated by DOI or title and ranked by agreement between sources.
         `sources` can restrict to any of: openalex, crossref, europepmc, pubmed, arxiv.
-        `country` (two letters, e.g. NG) keeps papers with an author affiliated there and
-        uses OpenAlex only. `limit` is 1 to 50.
+        `country` (two letters, e.g. NG) keeps OpenAlex papers with an author affiliated
+        there, and papers from other sources whose title, abstract or journal names an
+        African Union country. `limit` is 1 to 50.
         """
         return await service.search_literature(
             client, query, limit, sources, year_from, year_to, open_access_only, country
@@ -86,15 +87,26 @@ def create_server(http: Http | None = None) -> MCPServer:
 
     @server.tool(annotations=_READ_ONLY)
     @_guard
-    async def get_citing_papers(identifier: str, limit: int = 10) -> dict[str, Any]:
-        """Papers that cite this one, most cited first (OpenAlex)."""
-        return await service.citing_papers(client, identifier, limit)
+    async def get_citing_papers(
+        identifier: str, limit: int = 10, page: int = 1, sort: str = "most_cited"
+    ) -> dict[str, Any]:
+        """Papers that cite this one (OpenAlex), with the true `total` and paging.
+
+        `sort` is most_cited, newest or oldest. When `next_page` is present there are more:
+        call again with that `page` to see them.
+        """
+        return await service.citing_papers(client, identifier, limit, page, sort)
 
     @server.tool(annotations=_READ_ONLY)
     @_guard
-    async def get_referenced_papers(identifier: str, limit: int = 25) -> dict[str, Any]:
-        """Papers this one cites, from its reference list (OpenAlex, up to 100)."""
-        return await service.referenced_papers(client, identifier, limit)
+    async def get_referenced_papers(
+        identifier: str, limit: int = 25, page: int = 1
+    ) -> dict[str, Any]:
+        """Papers this one cites, in reference-list order (OpenAlex), with `total` and paging.
+
+        When `next_page` is present there are more: call again with that `page`.
+        """
+        return await service.referenced_papers(client, identifier, limit, page)
 
     @server.tool(annotations=_READ_ONLY)
     @_guard
@@ -151,7 +163,11 @@ def create_server(http: Http | None = None) -> MCPServer:
     async def export_bibliography(
         papers: list[dict[str, Any]], format: str = "bibtex"
     ) -> dict[str, Any]:
-        """Format papers (as returned by the search tools) as bibtex, ris or csl-json."""
+        """Format papers (as returned by the search tools) as bibtex, ris, csl-json or vancouver.
+
+        Volume, issue and pages are included when a source supplied them. The Vancouver list
+        names every author (no "et al.").
+        """
         return service.export_bibliography(papers, format)
 
     return server

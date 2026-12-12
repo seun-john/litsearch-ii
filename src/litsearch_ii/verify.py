@@ -10,6 +10,7 @@ from .http import Http
 from .identifiers import Identifier
 from .journals import same_journal, strip_notice
 from .models import LitSearchError, Paper, normalise_doi
+from .names import ascii_fold, split_name
 from .sources import crossref, openalex
 
 SAME_TITLE = 0.95
@@ -26,8 +27,8 @@ def title_similarity(a: str, b: str) -> float:
 
 
 def _family(name: str) -> str:
-    cleaned = name.split(",")[0] if "," in name else name.strip().split(" ")[-1]
-    return _norm(cleaned)
+    """The surname, whatever the style: "Ada Lovelace", "Lovelace, A." or "Fatiregun AA"."""
+    return _norm(ascii_fold(split_name(name).family))
 
 
 def compare(
@@ -65,8 +66,13 @@ def compare(
                 notes.append("journal: abbreviation accepted")
         else:
             differences["journal"] = {"cited": journal, "record": record.venue}
-    if year and record.year and abs(year - record.year) > 0:
+    if year and record.year and abs(year - record.year) > 1:
         differences["year"] = {"cited": year, "record": record.year}
+    elif year and record.year and year != record.year and notes is not None:
+        # Online-first and print years often differ by one, especially in African journals.
+        notes.append(
+            f"year: cited {year}, record {record.year} (one year apart, often online-first)"
+        )
     if authors and record.authors:
         cited = {_family(a) for a in authors}
         actual = {_family(a) for a in record.authors}
@@ -153,15 +159,29 @@ async def verify_citation(
         scored = sorted(
             ((title_similarity(title, p.title), p) for p in found), key=lambda t: t[0], reverse=True
         )
+        where = "Crossref"
+        if not scored or scored[0][0] < NEAR_TITLE:
+            # Theses, reports and many AJOL items have no Crossref DOI; OpenAlex may know them.
+            try:
+                extra = await openalex.search(http, title, 5)
+            except LitSearchError:
+                extra = []
+            more = sorted(
+                ((title_similarity(title, p.title), p) for p in extra),
+                key=lambda t: t[0],
+                reverse=True,
+            )
+            if more and (not scored or more[0][0] > scored[0][0]):
+                scored, where = more, "OpenAlex"
         if not scored or scored[0][0] < NEAR_TITLE:
             return {
                 "status": "NOT_FOUND",
                 "title": title,
-                "message": "No Crossref record has a similar title. This is not proof of "
-                "fabrication: the work may not have a DOI or may be indexed elsewhere.",
+                "message": "No Crossref or OpenAlex record has a similar title. This is not "
+                "proof of fabrication: the work may not have a DOI or may be indexed elsewhere.",
             }
         best_score, record = scored[0]
-        how = "closest title match in Crossref (no DOI was given)"
+        how = f"closest title match in {where} (no DOI was given)"
         if best_score < SAME_TITLE:
             return {
                 "status": "POSSIBLE_MATCH",

@@ -7,7 +7,15 @@ from typing import Any
 
 from ..http import Http
 from ..identifiers import Identifier
-from ..models import LitSearchError, Paper, clean_text, normalise_doi, parse_year
+from ..models import (
+    LitSearchError,
+    Paper,
+    clean_text,
+    expand_pages,
+    normalise_doi,
+    normalise_pmcid,
+    parse_year,
+)
 from ..xmlsafe import parse_xml, strip_ns, text_of
 
 BASE = "https://www.ebi.ac.uk/europepmc/webservices/rest"
@@ -18,8 +26,8 @@ def to_paper(item: dict[str, Any]) -> Paper:
     ids: dict[str, str] = {}
     if item.get("pmid"):
         ids["pmid"] = str(item["pmid"])
-    if item.get("pmcid"):
-        ids["pmcid"] = str(item["pmcid"])
+    if normalise_pmcid(item.get("pmcid")):
+        ids["pmcid"] = str(normalise_pmcid(item.get("pmcid")))
     authors = [
         a.get("fullName", "")
         for a in (item.get("authorList") or {}).get("author", [])
@@ -53,6 +61,9 @@ def to_paper(item: dict[str, Any]) -> Paper:
         open_access_url=link,
         url=f"https://europepmc.org/article/{src}/{ident}" if src and ident else None,
         type=item.get("pubType"),
+        volume=(item.get("journalInfo") or {}).get("volume") or None,
+        issue=(item.get("journalInfo") or {}).get("issue") or None,
+        pages=expand_pages(item.get("pageInfo")),
         ids=ids,
         sources=[NAME],
     )
@@ -67,7 +78,9 @@ async def search(
     year_to: int | None = None,
     open_access_only: bool = False,
 ) -> list[Paper]:
-    q = query
+    # Plain words are matched in title and abstract only; a full-text match on a passing
+    # mention otherwise gets the same weight as a real hit. Field syntax is left alone.
+    q = query if ":" in query else f"TITLE_ABS:({query})"
     if year_from or year_to:
         q += f" AND (PUB_YEAR:[{year_from or 1500} TO {year_to or 2100}])"
     if open_access_only:

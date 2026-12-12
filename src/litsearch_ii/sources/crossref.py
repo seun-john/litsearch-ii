@@ -8,14 +8,22 @@ from ..http import Http
 from ..models import Paper, clean_text, normalise_doi, parse_year
 
 BASE = "https://api.crossref.org"
-FIELDS = "DOI,title,author,issued,container-title,is-referenced-by-count,type,abstract,URL,license"
+FIELDS = (
+    "DOI,title,author,issued,container-title,is-referenced-by-count,type,abstract,URL,license,"
+    "volume,issue,page"
+)
 NAME = "crossref"
 
 
 def _authors(item: dict[str, Any]) -> list[str]:
     names = []
     for a in item.get("author", []):
-        full = " ".join(p for p in (a.get("given"), a.get("family")) if p) or a.get("name")
+        family, given = (a.get("family") or "").strip(), (a.get("given") or "").strip()
+        if family and given and " " in family:
+            # "Family, Given" keeps a two-word surname ("García Márquez") in one piece.
+            full = f"{family}, {given}"
+        else:
+            full = " ".join(p for p in (given, family) if p) or a.get("name")
         if full:
             names.append(full)
     return names
@@ -34,6 +42,9 @@ def to_paper(item: dict[str, Any]) -> Paper:
         citations=item.get("is-referenced-by-count"),
         url=item.get("URL") or (f"https://doi.org/{doi}" if doi else None),
         type=item.get("type"),
+        volume=item.get("volume") or None,
+        issue=item.get("issue") or None,
+        pages=item.get("page") or None,
         ids={},
         sources=[NAME],
     )

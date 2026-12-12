@@ -5,10 +5,15 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .models import LitSearchError, normalise_doi
+from .models import PMCID_URL, LitSearchError, normalise_doi, normalise_pmcid
 
 ARXIV_NEW = re.compile(r"^(\d{4}\.\d{4,5})(v\d+)?$")
 ARXIV_OLD = re.compile(r"^([a-z-]+(?:\.[A-Z]{2})?/\d{7})(v\d+)?$")
+PUBMED_URL = re.compile(
+    r"^(?:https?://)?(?:www\.)?(?:pubmed\.ncbi\.nlm\.nih\.gov/|ncbi\.nlm\.nih\.gov/pubmed/)"
+    r"(\d{1,9})/?(?:[?#].*)?$",
+    re.I,
+)
 
 
 @dataclass(frozen=True)
@@ -41,6 +46,13 @@ def parse_identifier(raw: str) -> Identifier:
             return Identifier("arxiv", match.group(1))
     if "openalex.org/" in lowered:
         text = text.rstrip("/").rsplit("/", 1)[-1]
+    if PMCID_URL.match(text) or lowered.startswith("pmcid:"):
+        pmcid = normalise_pmcid(re.sub(r"[?#].*$", "", text))
+        if pmcid:
+            return Identifier("pmcid", pmcid)
+    pubmed = PUBMED_URL.match(text)
+    if pubmed:
+        return Identifier("pmid", pubmed.group(1))
     if re.fullmatch(r"[Ww]\d+", text):
         return Identifier("openalex", text.upper())
     if re.fullmatch(r"PMC\d+", text, re.I):
