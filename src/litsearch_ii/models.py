@@ -24,6 +24,9 @@ class Paper:
     open_access_url: str | None = None
     url: str | None = None
     type: str | None = None
+    volume: str | None = None
+    issue: str | None = None
+    pages: str | None = None
     ids: dict[str, str] = field(default_factory=dict)
     sources: list[str] = field(default_factory=list)
     score: float | None = None
@@ -42,6 +45,9 @@ class Paper:
             "open_access_url": self.open_access_url,
             "url": self.url,
             "type": self.type,
+            "volume": self.volume,
+            "issue": self.issue,
+            "pages": self.pages,
             "ids": self.ids,
             "sources": self.sources,
             "score": None if self.score is None else round(self.score, 4),
@@ -66,9 +72,56 @@ class Paper:
             open_access_url=data.get("open_access_url"),
             url=data.get("url"),
             type=data.get("type"),
+            volume=_opt_str(data.get("volume")),
+            issue=_opt_str(data.get("issue")),
+            pages=_opt_str(data.get("pages")),
             ids={str(k): str(v) for k, v in (data.get("ids") or {}).items()},
             sources=[str(s) for s in data.get("sources", [])],
         )
+
+
+def _opt_str(value: Any) -> str | None:
+    text = str(value).strip() if value is not None else ""
+    return text or None
+
+
+def pages_from(first: Any, last: Any) -> str | None:
+    """'100'-'104' -> '100-104'; a single page (or first == last) -> '100'."""
+    a, b = _opt_str(first), _opt_str(last)
+    if a and b and a != b:
+        return f"{a}-{b}"
+    return a or b
+
+
+def expand_pages(pages: Any) -> str | None:
+    """Medline writes '100-4' for pages 100 to 104; spell the last page out in full."""
+    text = _opt_str(pages)
+    if not text:
+        return None
+    match = re.fullmatch(r"(\d+)\s*[-\u2013]\s*(\d+)", text)
+    if match and len(match.group(2)) < len(match.group(1)):
+        first, last = match.groups()
+        return f"{first}-{first[: len(first) - len(last)]}{last}"
+    return text
+
+
+PMCID_URL = re.compile(
+    r"^(?:https?://)?(?:www\.)?(?:ncbi\.nlm\.nih\.gov/pmc/articles/|pmc\.ncbi\.nlm\.nih\.gov/articles/"
+    r"|europepmc\.org/(?:article|abstract)/PMC/)",
+    re.I,
+)
+
+
+def normalise_pmcid(value: Any) -> str | None:
+    """'6713488', 'pmc6713488' or an NCBI/Europe PMC article URL -> 'PMC6713488'.
+
+    OpenAlex gives PMCIDs as '.../pmc/articles/6713488' with no prefix, and Europe PMC only
+    accepts the prefixed form, so every PMCID is normalised on the way in.
+    """
+    text = PMCID_URL.sub("", str(value or "").strip())
+    text = re.sub(r"^pmcid:\s*", "", text, flags=re.I).strip("/ ")
+    match = re.fullmatch(r"(?:PMC)?(\d{1,10})", text, re.I)
+    return f"PMC{match.group(1)}" if match else None
 
 
 DOI_PREFIX = re.compile(r"^(?:https?://)?(?:dx\.)?doi\.org/|^doi:\s*", re.I)

@@ -8,10 +8,11 @@ request to another server.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections import OrderedDict
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -31,6 +32,20 @@ MAX_BYTES = 8 * 1024 * 1024
 # Minimum seconds between requests to one host (NCBI allows 3 per second without a key).
 MIN_INTERVAL = {"eutils.ncbi.nlm.nih.gov": 0.4, "export.arxiv.org": 3.0, "api.openalex.org": 0.1}
 RETRY_STATUS = {429, 500, 502, 503, 504}
+REDIRECT_STATUS = {301, 302, 303, 307, 308}
+MAX_REDIRECTS = 5
+
+
+class _TooBig(Exception):
+    pass
+
+
+def _check_host(url: str) -> str:
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    if parsed.scheme != "https" or host not in ALLOWED_HOSTS:
+        raise LitSearchError(f"refusing to contact {host!r}: not a supported source")
+    return host
 
 
 class Http:
@@ -59,7 +74,7 @@ class Http:
         if self._client is None:
             self._client = httpx.AsyncClient(
                 timeout=self._timeout,
-                follow_redirects=True,
+                follow_redirects=False,
                 headers={"User-Agent": USER_AGENT, "Accept": "application/json, text/xml, */*"},
             )
         return self._client
@@ -83,9 +98,7 @@ class Http:
     async def get(
         self, url: str, params: dict[str, Any] | None = None, *, as_json: bool = True
     ) -> Any:
-        host = urlparse(url).hostname or ""
-        if host not in ALLOWED_HOSTS:
-            raise LitSearchError(f"refusing to contact {host!r}: not a supported source")
+        host = _check_host(url)
         clean = {k: v for k, v in (params or {}).items() if v is not None}
         key = f"{as_json}|{url}|{sorted(clean.items())}"
         hit = self._cache.get(key)
@@ -96,7 +109,11 @@ class Http:
         for attempt in range(self._retries + 1):
             await self._pace(host)
             try:
-                response = await self._http().get(url, params=clean)
+                response, body = await self._fetch(url, clean)
+            except _TooBig:
+                raise LitSearchError(
+                    f"{host}: response larger than {MAX_BYTES // 1024 // 1024} MiB"
+                ) from None
             except httpx.TimeoutException:
                 last_problem = "timed out"
             except httpx.HTTPError as exc:
@@ -113,12 +130,11 @@ class Http:
                     raise LitSearchError(f"{host}: not found")
                 if response.status_code >= 400:
                     raise LitSearchError(f"{host}: HTTP {response.status_code}")
-                if len(response.content) > MAX_BYTES:
-                    raise LitSearchError(
-                        f"{host}: response larger than {MAX_BYTES // 1024 // 1024} MiB"
-                    )
                 try:
-                    value = response.json() if as_json else response.text
+                    if as_json:
+                        value = json.loads(body)
+                    else:
+                        value = body.decode(response.encoding or "utf-8", errors="replace")
                 except ValueError:
                     raise LitSearchError(f"{host}: the response was not valid JSON") from None
                 self._cache[key] = (time.monotonic(), value)
@@ -128,3 +144,34 @@ class Http:
             if attempt < self._retries:
                 await asyncio.sleep(0.5 * 2**attempt)
         raise LitSearchError(f"{host}: {last_problem}")
+
+    async def _fetch(self, url: str, params: dict[str, Any]) -> tuple[httpx.Response, bytes]:
+        """GET one URL, following redirects only to allowed hosts and stopping at MAX_BYTES.
+
+        Redirects are followed by hand so that every hop is checked against ALLOWED_HOSTS, and
+        the body is streamed so an oversized answer is cut off rather than read into memory.
+        """
+        for _ in range(MAX_REDIRECTS + 1):
+            async with self._http().stream(
+                "GET", url, params=params or None, follow_redirects=False
+            ) as response:
+                if response.status_code in REDIRECT_STATUS:
+                    location = response.headers.get("Location")
+                    if not location:
+                        return response, b""
+                    url = urljoin(str(response.request.url), location)
+                    _check_host(url)
+                    params = {}
+                    continue
+                declared = response.headers.get("Content-Length", "")
+                if declared.isdigit() and int(declared) > MAX_BYTES:
+                    raise _TooBig()
+                chunks: list[bytes] = []
+                size = 0
+                async for chunk in response.aiter_bytes():
+                    size += len(chunk)
+                    if size > MAX_BYTES:
+                        raise _TooBig()
+                    chunks.append(chunk)
+                return response, b"".join(chunks)
+        raise LitSearchError(f"{urlparse(url).hostname}: too many redirects")

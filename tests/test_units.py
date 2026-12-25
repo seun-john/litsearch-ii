@@ -131,7 +131,7 @@ def test_bibtex() -> None:
     text = export(sample(), "bibtex")
     assert text.startswith("@article{lovelace2020sleep,")
     assert r"Sleep \& Exercise: 100\% effective\_" in text
-    assert "author = {Ada Lovelace and Turing, Alan}" in text
+    assert "author = {Lovelace, Ada and Turing, Alan}" in text
     assert "@misc{anon" in text  # preprints and unnamed works are @misc
 
 
